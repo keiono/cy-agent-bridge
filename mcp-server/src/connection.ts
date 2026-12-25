@@ -78,14 +78,12 @@ export class Connection {
 
   /** The tabs that can be used, for the user to choose from. */
   async tabs(): Promise<TabInfo[]> {
-    const browser = await this.connect()
-    return this.describe(await this.findTabs(browser))
+    return this.describe(await this.findTabs())
   }
 
   /** Use this tab from now on. */
   async select(tabId: string): Promise<TabInfo> {
-    const browser = await this.connect()
-    const pages = await this.findTabs(browser)
+    const pages = await this.findTabs()
     for (const page of pages) {
       if ((await this.idOf(page)) !== tabId) continue
       this.selectedId = tabId
@@ -100,9 +98,7 @@ export class Connection {
 
   private async open(): Promise<Page> {
     for (;;) {
-      const browser = await this.connect()
-      const page =
-        (await this.selectedPage(browser)) ?? (await this.choose(browser))
+      const page = (await this.selectedPage()) ?? (await this.choose())
       const state = await waitForState(
         page,
         ['ready', 'manual'],
@@ -135,12 +131,13 @@ export class Connection {
   }
 
   private async attach(): Promise<Browser> {
-    if (this.browser && this.chrome) {
+    const { browser, chrome } = this
+    if (browser && chrome) {
       const alive = await within(
         ALIVE_TIMEOUT_MS,
-        this.chrome.send('Browser.getVersion'),
+        chrome.send('Browser.getVersion'),
       ).catch(() => null)
-      if (alive) return this.browser
+      if (alive && this.isConnected(browser)) return browser
       this.disconnect()
     }
     try {
@@ -151,6 +148,8 @@ export class Connection {
       )
       this.chrome = await browser.newBrowserCDPSession()
       this.browser = browser
+      process.stderr.write(`[claude-bridge] Attached to ${this.cdpUrl}\n`)
+      return browser
     } catch (e) {
       throw new ConnectionError(
         'TRANSPORT_ERROR',
@@ -160,8 +159,10 @@ export class Connection {
           `again. (${firstLine(e)})`,
       )
     }
-    process.stderr.write(`[claude-bridge] Attached to ${this.cdpUrl}\n`)
-    return this.browser
+  }
+
+  private isConnected(browser: Browser): boolean {
+    return browser === this.browser && browser.isConnected()
   }
 
   /** Leaves Chrome running. The next call connects anew. */
@@ -171,17 +172,18 @@ export class Connection {
     this.browser = this.chrome = null
   }
 
-  private async selectedPage(browser: Browser): Promise<Page | null> {
-    if (!this.selectedId) return null
-    for (const page of this.allowedPages(browser)) {
-      if ((await this.idOf(page)) === this.selectedId) return page
-    }
-    return null
+  private async selectedPage(): Promise<Page | null> {
+    const pages = await this.inOneConnection(async (browser) => {
+      const pages = this.allowedPages(browser)
+      const ids = await Promise.all(pages.map((page) => this.idOf(page)))
+      return pages.filter((_, i) => ids[i] && ids[i] === this.selectedId)
+    })
+    return pages[0] ?? null
   }
 
   /** Take the one tab there is, or ask. */
-  private async choose(browser: Browser): Promise<Page> {
-    const pages = await this.findTabs(browser)
+  private async choose(): Promise<Page> {
+    const pages = await this.findTabs()
     const { hostUrl } = this
     const preferred = pages.filter(
       (page) => hostUrl && page.url().startsWith(hostUrl),
@@ -212,17 +214,37 @@ export class Connection {
    * Every tab that shows Cytoscape Web. One that does not answer counts: it
    * may be busy, and leaving it out would turn a question into a guess.
    */
-  private async findTabs(browser: Browser): Promise<Page[]> {
-    const pages = this.allowedPages(browser)
-    const states = await Promise.all(
-      pages.map((page) =>
-        waitForState(page, ['manual', 'loading', 'ready'], IDENTIFY_TIMEOUT_MS),
-      ),
-    )
-    return pages.filter(
-      (page, i) =>
-        !page.isClosed() && states[i] !== 'manual' && states[i] !== 'unknown',
-    )
+  private findTabs(): Promise<Page[]> {
+    return this.inOneConnection(async (browser) => {
+      const pages = this.allowedPages(browser)
+      const states = await Promise.all(
+        pages.map((page) =>
+          waitForState(
+            page,
+            ['manual', 'loading', 'ready'],
+            IDENTIFY_TIMEOUT_MS,
+          ),
+        ),
+      )
+      return pages.filter(
+        (page, i) =>
+          !page.isClosed() && states[i] !== 'manual' && states[i] !== 'unknown',
+      )
+    })
+  }
+
+  /**
+   * Look for tabs, and look again if the connection was lost meanwhile. All
+   * tabs seem closed then, although none is.
+   */
+  private async inOneConnection(
+    look: (browser: Browser) => Promise<Page[]>,
+  ): Promise<Page[]> {
+    for (;;) {
+      const browser = await this.connect()
+      const pages = await look(browser)
+      if (this.isConnected(browser)) return pages
+    }
   }
 
   private allowedPages(browser: Browser): Page[] {
