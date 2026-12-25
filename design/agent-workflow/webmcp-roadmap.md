@@ -491,8 +491,10 @@ a phase:
 - **Create networks from two tabs at nearly the same time.** Each tab saves the
   whole list of networks, so within about 200 ms of each other the later save
   drops the earlier network from the workspace in every tab, although both calls
-  returned success. *Workaround, in use:* the bridge works in one tab. It cannot
-  see what the user does in another.
+  returned success. Once, on a busy machine, the second tab's network was still
+  missing in the first after 10 s, although both had listed the first one's
+  before. *Workaround, in use:* the bridge works in one tab. It cannot see what
+  the user does in another.
 
 **Deliberately not in the roadmap.** A service that runs arbitrary local
 Python from the browser; a general-purpose browser extension; a Streamable

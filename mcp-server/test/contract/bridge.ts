@@ -15,7 +15,10 @@ import { chromium, type BrowserContext, type Page } from 'playwright'
 import { inject } from 'vitest'
 import { freePort } from './host.js'
 
-const SERVER = fileURLToPath(new URL('../../dist/server.js', import.meta.url))
+/** The built MCP server. */
+export const SERVER = fileURLToPath(
+  new URL('../../dist/server.js', import.meta.url),
+)
 
 // Results are JSON whose shape is what these tests check.
 type Json = any
@@ -85,6 +88,13 @@ export async function openHost(
   await page.goto(url)
   await page.waitForFunction(() => (window as any).CyWebApi?.isReady())
   return page
+}
+
+/** Chrome's id for the tab, which is what the tools call its tabId. */
+export async function idOf(page: Page): Promise<string> {
+  const session = await page.context().newCDPSession(page)
+  const { targetInfo } = await session.send('Target.getTargetInfo')
+  return targetInfo.targetId
 }
 
 /** Arguments for creating a small network. */

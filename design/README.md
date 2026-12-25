@@ -210,8 +210,8 @@ The MCP Server finds the tab running Cytoscape Web in `connection.ts`, on every
 tool call:
 
 1. Attach to Chrome, or check that the connection still answers.
-2. If a tab was used before and is still open, use it. It is remembered by its CDP
-   target id, which survives reloads and reconnects.
+2. If a tab was used before and still shows Cytoscape Web, use it. It is
+   remembered by its CDP target id, which survives reloads and reconnects.
 3. Otherwise look at the tabs on an allowed origin (see
    [Security Model](#security-model) below) that identify themselves as Cytoscape
    Web through `window.__CYWEB_HOST__`. Its user manual does too and is left out by

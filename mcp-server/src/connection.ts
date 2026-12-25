@@ -77,28 +77,35 @@ export class Connection {
   }
 
   /** The tabs that can be used, for the user to choose from. */
-  async tabs(): Promise<TabInfo[]> {
-    return this.describe(await this.findTabs())
+  tabs(): Promise<TabInfo[]> {
+    return this.inOneConnection(async (browser) =>
+      this.describe(await this.findTabs(browser)),
+    )
   }
 
   /** Use this tab from now on. */
-  async select(tabId: string): Promise<TabInfo> {
-    const pages = await this.findTabs()
-    for (const page of pages) {
-      if ((await this.idOf(page)) !== tabId) continue
-      this.selectedId = tabId
-      return (await this.describe([page]))[0]
-    }
-    throw new ConnectionError(
-      'TAB_NOT_FOUND',
-      `No Cytoscape Web tab has the id ${tabId}.`,
-      await this.describe(pages),
-    )
+  select(tabId: string): Promise<TabInfo> {
+    return this.inOneConnection(async (browser) => {
+      const pages = await this.findTabs(browser)
+      for (const page of pages) {
+        if ((await this.idOf(page)) !== tabId) continue
+        this.selectedId = tabId
+        return (await this.describe([page]))[0]
+      }
+      throw new ConnectionError(
+        'TAB_NOT_FOUND',
+        `No Cytoscape Web tab has the id ${tabId}.`,
+        await this.describe(pages),
+      )
+    })
   }
 
   private async open(): Promise<Page> {
     for (;;) {
-      const page = (await this.selectedPage()) ?? (await this.choose())
+      const page = await this.inOneConnection(
+        async (browser) =>
+          (await this.selectedPage(browser)) ?? this.choose(browser),
+      )
       const state = await waitForState(
         page,
         ['ready', 'manual'],
@@ -108,9 +115,11 @@ export class Connection {
         await this.announce(page)
         return page
       }
-      // Closed, or gone to the manual, while waiting: look again.
+      // Closed while waiting, or shows something else by now: look again. A
+      // slow Cytoscape Web looks like something else at first, so that takes
+      // the full wait. Giving up early could act on the wrong tab.
       if (page.isClosed()) continue
-      if (state === 'manual') {
+      if (state === 'manual' || state === 'unknown') {
         this.selectedId = null
         continue
       }
@@ -146,11 +155,15 @@ export class Connection {
         await resolveWsUrl(this.cdpUrl).catch(() => this.cdpUrl),
         { timeout: CONNECT_TIMEOUT_MS },
       )
-      this.chrome = await browser.newBrowserCDPSession()
       this.browser = browser
+      this.chrome = await within(
+        ALIVE_TIMEOUT_MS,
+        browser.newBrowserCDPSession(),
+      )
       process.stderr.write(`[claude-bridge] Attached to ${this.cdpUrl}\n`)
       return browser
     } catch (e) {
+      this.disconnect()
       throw new ConnectionError(
         'TRANSPORT_ERROR',
         `Could not attach to Chrome at ${this.cdpUrl}. If it is not running, ` +
@@ -172,18 +185,15 @@ export class Connection {
     this.browser = this.chrome = null
   }
 
-  private async selectedPage(): Promise<Page | null> {
-    const pages = await this.inOneConnection(async (browser) => {
-      const pages = this.allowedPages(browser)
-      const ids = await Promise.all(pages.map((page) => this.idOf(page)))
-      return pages.filter((_, i) => ids[i] && ids[i] === this.selectedId)
-    })
-    return pages[0] ?? null
+  private async selectedPage(browser: Browser): Promise<Page | null> {
+    const pages = this.allowedPages(browser)
+    const ids = await Promise.all(pages.map((page) => this.idOf(page)))
+    return pages.find((_, i) => ids[i] && ids[i] === this.selectedId) ?? null
   }
 
   /** Take the one tab there is, or ask. */
-  private async choose(): Promise<Page> {
-    const pages = await this.findTabs()
+  private async choose(browser: Browser): Promise<Page> {
+    const pages = await this.findTabs(browser)
     const { hostUrl } = this
     const preferred = pages.filter(
       (page) => hostUrl && page.url().startsWith(hostUrl),
@@ -214,36 +224,36 @@ export class Connection {
    * Every tab that shows Cytoscape Web. One that does not answer counts: it
    * may be busy, and leaving it out would turn a question into a guess.
    */
-  private findTabs(): Promise<Page[]> {
-    return this.inOneConnection(async (browser) => {
-      const pages = this.allowedPages(browser)
-      const states = await Promise.all(
-        pages.map((page) =>
-          waitForState(
-            page,
-            ['manual', 'loading', 'ready'],
-            IDENTIFY_TIMEOUT_MS,
-          ),
-        ),
-      )
-      return pages.filter(
-        (page, i) =>
-          !page.isClosed() && states[i] !== 'manual' && states[i] !== 'unknown',
-      )
-    })
+  private async findTabs(browser: Browser): Promise<Page[]> {
+    const pages = this.allowedPages(browser)
+    const states = await Promise.all(
+      pages.map((page) =>
+        waitForState(page, ['manual', 'loading', 'ready'], IDENTIFY_TIMEOUT_MS),
+      ),
+    )
+    return pages.filter(
+      (page, i) =>
+        !page.isClosed() && states[i] !== 'manual' && states[i] !== 'unknown',
+    )
   }
 
   /**
    * Look for tabs, and look again if the connection was lost meanwhile. All
-   * tabs seem closed then, although none is.
+   * tabs seem closed then, although none is, so neither what was found nor
+   * an error about it counts. A connection that does not answer is lost too.
    */
-  private async inOneConnection(
-    look: (browser: Browser) => Promise<Page[]>,
-  ): Promise<Page[]> {
+  private async inOneConnection<T>(
+    look: (browser: Browser) => Promise<T>,
+  ): Promise<T> {
     for (;;) {
       const browser = await this.connect()
-      const pages = await look(browser)
-      if (this.isConnected(browser)) return pages
+      try {
+        const found = await look(browser)
+        if (this.isConnected(browser)) return found
+      } catch (e) {
+        if (e instanceof NoAnswer && browser === this.browser) this.disconnect()
+        if (this.isConnected(browser)) throw e
+      }
     }
   }
 
@@ -257,15 +267,15 @@ export class Connection {
       })
   }
 
-  /** Chrome's own id for the tab, or null if the tab is gone. */
+  /**
+   * Chrome's own id for the tab, or null if the tab is gone. Chrome answers
+   * this itself, however busy the tab is. Throws NoAnswer if it does not.
+   */
   private async idOf(page: Page): Promise<string | null> {
     const known = this.ids.get(page)
     if (known) return known
     try {
-      const session = await page.context().newCDPSession(page)
-      const { targetInfo } = await session.send('Target.getTargetInfo')
-      void session.detach().catch(() => {})
-      const { targetId } = targetInfo
+      const targetId = await within(ALIVE_TIMEOUT_MS, readTargetId(page))
       this.ids.set(page, targetId)
       // Playwright gives up on a crashed page for good. Only a new connection
       // sees the tab again once the user has reloaded it.
@@ -273,7 +283,8 @@ export class Connection {
         if (targetId === this.selectedId) this.disconnect()
       })
       return targetId
-    } catch {
+    } catch (e) {
+      if (e instanceof NoAnswer) throw e
       return null
     }
   }
@@ -339,14 +350,22 @@ function readCurrentNetwork(): string | null {
 
 /** The panel is optional, so a page that cannot be told is no failure. */
 function dispatch(page: Page, type: string): Promise<void> {
-  return page
-    .evaluate((type) => {
+  return within(
+    ALIVE_TIMEOUT_MS,
+    page.evaluate((type) => {
       window.dispatchEvent(new CustomEvent(type))
-    }, type)
-    .catch(() => {})
+    }, type),
+  ).catch(() => {})
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+async function readTargetId(page: Page): Promise<string> {
+  const session = await page.context().newCDPSession(page)
+  const { targetInfo } = await session.send('Target.getTargetInfo')
+  void session.detach().catch(() => {})
+  return targetInfo.targetId
+}
 
 /**
  * Ask a tab for its state until it is one of `wanted`. Otherwise returns the
@@ -370,11 +389,13 @@ async function waitForState(
   return state
 }
 
+class NoAnswer extends Error {}
+
 /** Playwright's evaluate and send have no timeout of their own. */
 function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`No answer in ${ms} ms`)), ms)
+    timer = setTimeout(() => reject(new NoAnswer(`No answer in ${ms} ms`)), ms)
   })
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }

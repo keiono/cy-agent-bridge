@@ -12,6 +12,7 @@ import {
 import {
   callHost,
   eventsIn,
+  idOf,
   network,
   networkNames,
   openHost,
@@ -50,12 +51,6 @@ const attach = async (env?: Record<string, string>) =>
     ['--cdp-url', cdpUrl, '--host-url', hostUrl()],
     env,
   ))
-/** Chrome's id for the tab, which is what the tools call its tabId. */
-const idOf = async (page: Page) => {
-  const session = await chrome.newCDPSession(page)
-  const { targetInfo } = await session.send('Target.getTargetInfo')
-  return targetInfo.targetId
-}
 const workspaceIdOf = async (page: Page) =>
   (await callHost(page, 'workspace.getWorkspaceInfo', [])).workspaceId
 
@@ -144,28 +139,25 @@ describe('with two Cytoscape Web tabs', () => {
 
   it('names the current network of each tab, to tell them apart', async () => {
     // Both tabs show one workspace, each with a current network of its own.
-    // The host syncs the list of networks from tab to tab. Creating in the
-    // second before it has the first one's network would drop that one.
-    for (const [page, name] of [
-      [first, 'In first'],
-      [second, 'In second'],
-    ] as const) {
-      await callHost(page, 'network.createNetworkFromEdgeList', [
-        { ...network(name), addToWorkspace: true },
-      ])
-      await expect
-        .poll(() => networkNames(first), { timeout: 10_000 })
-        .toContain(name)
-      await expect
-        .poll(() => networkNames(second), { timeout: 10_000 })
-        .toContain(name)
-    }
+    // Only the first creates any: when two tabs do so in quick succession, the
+    // host can lose one of the networks.
+    const [one] = await Promise.all(
+      ['One', 'Two'].map((name) =>
+        callHost(first, 'network.createNetworkFromEdgeList', [
+          { ...network(name), addToWorkspace: true },
+        ]),
+      ),
+    )
+    await expect
+      .poll(() => networkNames(second), { timeout: 10_000 })
+      .toEqual(expect.arrayContaining(['One', 'Two']))
+    await callHost(second, 'workspace.switchCurrentNetwork', [one.networkId])
 
     const { tabs } = await server!.call('cytoscape_list_tabs')
 
     expect(
       tabs.map((tab: { currentNetwork: string }) => tab.currentNetwork).sort(),
-    ).toEqual(['In first', 'In second'])
+    ).toEqual(['One', 'Two'])
   })
 
   it('keeps to the selected tab, and tells the panels when it changes', async () => {

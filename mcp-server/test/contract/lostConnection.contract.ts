@@ -116,3 +116,20 @@ it('reconnects when the connection goes silent without closing', async () => {
     'workspaceId',
   )
 })
+
+it.each([
+  ['cytoscape_get_workspace', { workspaceId: expect.any(String) }],
+  ['cytoscape_list_tabs', { tabs: [{}, {}] }],
+])(
+  '%s reconnects when it goes silent during the call',
+  async (tool, answer) => {
+    await server.call('cytoscape_get_workspace')
+    // A tab the server has yet to identify, so that it has something to ask
+    // after the connection has shown that it works.
+    await openHost(chrome)
+    proxy.stallAfter('"protocolVersion"')
+
+    expect(await server.call(tool)).toMatchObject(answer)
+  },
+  60_000,
+)

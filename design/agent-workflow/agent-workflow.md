@@ -332,7 +332,8 @@ error rather than a data error.
     name of its current network. `cytoscape_select_tab` takes the answer.
   - The pin is the CDP target id. When that tab is closed, or no longer shows
     Cytoscape Web, the choice is made again by the same rule: the only tab left
-    is used without asking.
+    is used without asking. A tab that is reloading shows nothing yet either, so
+    a pinned one is given the full 30 s of the readiness wait before it is let go.
 - **Ready** — `window.CyWebApi.isReady()`, the state behind `whenReady()`, polled
   so that a timeout and a reload in between are both survivable. Checked again
   for every call: the pinned target survives a reload, the API object does not. A
