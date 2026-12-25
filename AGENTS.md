@@ -72,3 +72,15 @@ Split out of `cytoscape-web-app-examples` (as its `claude-bridge/` workspace)
 with its history intact. Design documents live in `design/`; `CHECKLIST.md` and
 `IMPLEMENTATION_PLAN.md` there are records of how it was built — read them, do
 not update them.
+
+## Code Review Rules
+
+Answer only these three questions. Skip style, naming and general advice.
+
+1. Does the diff meet every acceptance criterion in the pull request
+   description, or in the checklist it links? Name each one it misses.
+2. Which criterion has no test or command that would fail if it broke?
+   Treat each as P1.
+3. Is there a concrete input, platform or order of events that breaks the
+   changed code? Give the input and the wrong result. Do not report a bug
+   you cannot demonstrate.
