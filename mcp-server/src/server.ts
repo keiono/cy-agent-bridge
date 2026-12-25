@@ -79,10 +79,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 // ── Tool calls ──────────────────────────────────────────────────────────────
 
-/** How long to go on waiting for a page that keeps reloading. */
-const RETRY_NOT_READY_MS = 15_000
-/** How often to send a read. One that is always cut off is itself the cause. */
-const MAX_READS = 3
+/** How long to go on with a page that keeps reloading. */
+const RETRY_MS = 15_000
+/**
+ * How often to send a read in that time. Each reload cuts it off once at most.
+ * One that is always cut off is itself the cause.
+ */
+const MAX_READS = 10
 
 async function callTool(
   toolName: string,
@@ -92,7 +95,7 @@ async function callTool(
     const data = await handleTabTool(connection, toolName, params)
     return { success: true, data }
   }
-  const deadline = Date.now() + RETRY_NOT_READY_MS
+  const deadline = Date.now() + RETRY_MS
   for (let sent = 1; ;) {
     const page = await connection.page()
     const result =
@@ -102,7 +105,8 @@ async function callTool(
     if (result.success) return result
     // Repeat only what changed nothing. See callApi for who reports what.
     const { code } = result.error
-    if (code === 'NOT_READY' && Date.now() < deadline) continue
+    if (Date.now() > deadline) return result
+    if (code === 'NOT_READY') continue
     if (code === 'TRANSPORT_ERROR' && sent++ < MAX_READS) continue
     return result
   }
