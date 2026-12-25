@@ -13,6 +13,8 @@ it('without --launch, the server attaches to a running Chrome and leaves it runn
   try {
     const page = context.pages()[0]
     await page.goto(inject('hostUrl'))
+    // Attaching waits for the API object only, not for the workspace to load.
+    await page.waitForFunction(() => (window as any).CyWebApi?.isReady())
 
     const server = await startServer(['--cdp-url', `http://127.0.0.1:${port}`])
     try {

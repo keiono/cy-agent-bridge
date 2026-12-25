@@ -25,5 +25,9 @@ export async function launchBrowser(
   process.stdin.once('end', () => {
     void context.close().finally(() => process.exit(0))
   })
-  await context.pages()[0].goto(hostUrl)
+  const page = context.pages()[0]
+  await page.goto(hostUrl)
+  // The API object appears before the workspace has loaded. A call in between
+  // reads an empty workspace, so wait for readiness and not for the object.
+  await page.waitForFunction(() => (window as any).CyWebApi?.isReady())
 }
