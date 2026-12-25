@@ -17,6 +17,7 @@ export const eventToolDefs: Tool[] = [
     description:
       'Wait for a CyWebEvent to fire. Returns the event detail, or ' +
       '{ timeout: true } if no event fires within timeoutMs. ' +
+      'Fails with EVENT_GAP if the tab is reloaded or closed meanwhile. ' +
       'Supported events: network:created, network:deleted, network:switched, ' +
       'selection:changed, layout:started, layout:completed, style:changed, data:changed.',
     inputSchema: {
@@ -86,8 +87,11 @@ export async function handleEventTool(
     return {
       success: false,
       error: {
-        code: 'TRANSPORT_ERROR',
-        message: `Event wait failed: ${e}`,
+        code: 'EVENT_GAP',
+        message:
+          `The tab was reloaded, closed or disconnected while waiting for ` +
+          `${eventType}, so events may have been missed. Read the current ` +
+          `state, then wait again if needed. (${e})`,
       },
     }
   }

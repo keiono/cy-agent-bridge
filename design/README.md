@@ -104,8 +104,8 @@ It listens for `claude:*` custom events dispatched by the MCP Server and for
 
 | Event type            | When                                    | Detail shape                                               |
 | --------------------- | --------------------------------------- | ---------------------------------------------------------- |
-| `claude:connected`    | MCP Server attaches to the page         | `{}`                                                       |
-| `claude:disconnected` | MCP Server detaches                     | `{}`                                                       |
+| `claude:connected`    | The tools start using this tab, and again after a reload | `{}`                                      |
+| `claude:disconnected` | The tools move to another tab           | `{}`                                                       |
 | `claude:command`      | Before calling `window.CyWebApi`        | `{ id, method, params }`                                   |
 | `claude:result`       | After the API call returns successfully | `{ id, method, result }`                                   |
 | `claude:error`        | API call or CDP transport fails         | `{ id, method, error: { code, message, originalError? } }` |
@@ -116,8 +116,13 @@ It listens for `claude:*` custom events dispatched by the MCP Server and for
 | ------------------ | ---------------------------------------------------------- |
 | `METHOD_NOT_FOUND` | `window.CyWebApi[domain]` or `[fn]` does not exist         |
 | `API_ERROR`        | The host API returned `ApiResult.success === false`        |
-| `TRANSPORT_ERROR`  | `page.evaluate()` rejected (page closed, CDP disconnected) |
+| `TRANSPORT_ERROR`  | `page.evaluate()` rejected (page closed, CDP disconnected) during a read |
+| `MUTATION_OUTCOME_UNKNOWN` | The same during a change, which may or may not have been made |
 | `SHAPING_ERROR`    | Post-dispatch result shaping failed (e.g. temp file write) |
+
+Four more codes reach Claude but not the panel, because no call was made:
+`TAB_NOT_FOUND`, `TAB_AMBIGUOUS` and `NOT_READY` when there is no tab to call,
+and `EVENT_GAP` when `cytoscape_wait_for_event` was interrupted.
 
 > **Bridge vs. host error types:** The `claude:error` detail always conforms to
 > `BridgeError` (see [Bridge-specific types](#bridge-specific-types) below), NOT
@@ -201,52 +206,18 @@ google-chrome \
 > - Ensure Windows Firewall allows inbound connections on port 9222 from the
 >   WSL2 subnet if NAT mode is in use.
 
-The MCP Server finds the tab running Cytoscape Web using a strict
-origin-based check (see [Security Model](#security-model) below):
+The MCP Server finds the tab running Cytoscape Web in `connection.ts`, on every
+tool call:
 
-```typescript
-// Allowed origins — configurable via environment variable
-const ALLOWED_ORIGINS = new Set(
-  (process.env.CYWEB_ALLOWED_ORIGINS ?? 'http://localhost:5500')
-    .split(',')
-    .map((o) => o.trim()),
-)
-
-function isCyWebPage(pageUrl: string): boolean {
-  try {
-    const { origin } = new URL(pageUrl)
-    return ALLOWED_ORIGINS.has(origin)
-  } catch {
-    return false
-  }
-}
-
-async function findCyWebPage(browser: Browser): Promise<Page> {
-  const candidates = browser
-    .contexts()[0]
-    .pages()
-    .filter((p) => isCyWebPage(p.url()))
-
-  for (const page of candidates) {
-    const hasCyWebApi = await page.evaluate(
-      () =>
-        typeof (window as any).CyWebApi === 'object' &&
-        (window as any).CyWebApi !== null,
-    )
-    if (hasCyWebApi) return page
-  }
-
-  throw new Error(
-    'No Cytoscape Web page found. Checked origins: ' +
-      [...ALLOWED_ORIGINS].join(', '),
-  )
-}
-
-const browser = await chromium.connectOverCDP(
-  process.env.CDP_URL ?? 'http://localhost:9222',
-)
-const page = await findCyWebPage(browser)
-```
+1. Attach to Chrome, or check that the connection still answers.
+2. If a tab was used before and is still open, use it. It is remembered by its CDP
+   target id, which survives reloads and reconnects.
+3. Otherwise look at the tabs on an allowed origin (see
+   [Security Model](#security-model) below) that identify themselves as Cytoscape
+   Web through `window.__CYWEB_HOST__`. Its user manual does too and is left out by
+   its path. One tab is used; several are a question for the user
+   (`TAB_AMBIGUOUS`), unless exactly one is on `--host-url`.
+4. Wait for `CyWebApi.isReady()`: before that, calls see an empty workspace.
 
 **Mode B — MCP Server launches Chrome**
 
@@ -273,6 +244,11 @@ type BridgeErrorCode =
   | 'API_ERROR'
   | 'TRANSPORT_ERROR'
   | 'SHAPING_ERROR'
+  | 'TAB_NOT_FOUND'
+  | 'TAB_AMBIGUOUS'
+  | 'NOT_READY'
+  | 'MUTATION_OUTCOME_UNKNOWN'
+  | 'EVENT_GAP'
 
 /** Bridge-level error. Always has { code, message }.
  *  When code === 'API_ERROR', originalError carries the host ApiFailure.
@@ -282,6 +258,8 @@ interface BridgeError {
   message: string
   /** Present only when code === 'API_ERROR'. Contains the host ApiFailure. */
   originalError?: { code: string; message: string }
+  /** The tabs to choose from, when the error is about choosing one. */
+  tabs?: TabInfo[]
 }
 
 interface BridgeSuccess<T> {
@@ -305,6 +283,7 @@ type BridgeResult<T> = BridgeSuccess<T> | BridgeFailure
 | `API_ERROR`        | Host returns `{ success: false, ... }`        | `{ code: host.error.code, message: host.error.message }` |
 | `TRANSPORT_ERROR`  | `page.evaluate()` rejects (CDP lost)          | _(absent)_                                               |
 | `SHAPING_ERROR`    | Post-dispatch shaping fails (e.g. file write) | _(absent)_                                               |
+| the other five     | See the [error codes](#custom-events-dispatched-by-mcp-server-via-cdp) above | _(absent)_ |
 
 The `claude:error` event detail always conforms to `{ id, method, error: BridgeError }`.
 The `claude:result` event detail carries `{ id, method, result: T }` where `T` is
@@ -637,10 +616,12 @@ Connection order:
 
 1. Cytoscape Web initialises → `window.CyWebApi` assigned → `cywebapi:ready` fires
 2. MF Plugin panel loads → begins listening for `claude:*` events on `window`
-3. Claude Code starts → MCP Server subprocess spawned → attaches via CDP
-4. MCP Server waits for `cywebapi:ready` (already fired → resolves immediately)
+3. Claude Code starts → MCP Server subprocess spawned
+4. First tool call → MCP Server attaches via CDP, chooses the tab and waits until
+   the workspace has loaded
 5. MCP Server dispatches `claude:connected` → panel shows **● Connected**
-6. Claude Code can now call all `cytoscape_*` tools
+
+Steps 1–3 may happen in any order.
 
 ---
 
@@ -670,11 +651,11 @@ model must prevent accidental or malicious connection to the wrong page.
 The MCP Server **must not** use substring matching (e.g. `url.includes('cytoscape')`)
 to find the target page. Instead, it parses the full URL and compares the `origin`
 against an explicit whitelist configured via the `CYWEB_ALLOWED_ORIGINS` environment
-variable (comma-separated). The default is `http://localhost:5500`.
+variable (comma-separated). The default is `http://localhost:5500`. The origin of
+`--host-url` is always on the list.
 
-After the origin check passes, the server additionally verifies that
-`window.CyWebApi` exists on the candidate page before attaching. See the
-`findCyWebPage()` function in [Attaching to Chrome](#attaching-to-chrome).
+No JavaScript runs in a tab on any other origin, and no error mentions one. See
+[Attaching to Chrome](#attaching-to-chrome) for the checks that follow.
 
 ### 2. CDP endpoint binding
 
@@ -700,7 +681,8 @@ context. The MCP Server limits itself to:
 
 - Calling `window.CyWebApi.*` methods
 - Dispatching `claude:*` custom events on `window`
-- Reading `window.CyWebApi` existence for readiness checks
+- Reading `window.__CYWEB_HOST__`, the path and `window.CyWebApi` to recognise the
+  application and wait for it
 
 No other page state is accessed or modified.
 
@@ -722,7 +704,8 @@ cy-agent-bridge/
 ├── tsconfig.json
 ├── mcp-server/
 │   ├── package.json              deps: @modelcontextprotocol/sdk, playwright
-│   ├── server.ts                 stdio MCP server; browser attach + readiness wait
+│   ├── server.ts                 stdio MCP server; tool calls and their repetition
+│   ├── connection.ts             Browser attach, tab selection, readiness, reconnect
 │   ├── callApi.ts                Dispatcher: page.evaluate + claude:* event dispatch
 │   └── tools/
 │       ├── workspaceTools.ts
@@ -732,6 +715,7 @@ cy-agent-bridge/
 │       ├── tableTools.ts
 │       ├── layoutTools.ts
 │       ├── visualStyleTools.ts
+│       ├── tabTools.ts
 │       ├── viewportTools.ts
 │       └── exportTools.ts
 └── src/

@@ -11,6 +11,13 @@
 All `window.CyWebApi` method signatures below match the host implementation.
 See `src/app-api/core/*.ts` in `cytoscape-web` for canonical type definitions.
 
+**Browser tab** — these act on the connection and call no host method
+
+| MCP tool               | Arguments | Notes                                                                                  |
+| ---------------------- | --------- | -------------------------------------------------------------------------------------- |
+| `cytoscape_list_tabs`  | _(none)_  | Returns `{ tabs: [{ tabId, url, currentNetwork, selected }] }`                          |
+| `cytoscape_select_tab` | `tabId`   | The other tools act on this tab until it is closed. Needed only when several tabs match |
+
 **Workspace**
 
 | MCP tool                        | `window.CyWebApi` call                      | Notes                                                           |

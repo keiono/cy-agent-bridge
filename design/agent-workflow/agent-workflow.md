@@ -16,6 +16,14 @@
 > hold what is not accepted. A contract an implementer needs is written here,
 > never only referenced.
 
+- Rev. 11 (12/25/2026): Claude (Opus 5.6) — Tab selection and reconnecting
+  implemented, which corrects §3.3 in three places. **Looking for
+  `window.CyWebApi` picks the wrong tab**: the host's user manual, which its
+  Help menu opens in a tab of its own, has that object too, on a database of its
+  own, and never becomes ready. A tab is now recognised by
+  `window.__CYWEB_HOST__` and the manual left out by its path. The user's choice
+  is made with `cytoscape_select_tab`. And what happens when the chosen tab is
+  closed, which §3.3 left open, is written down.
 - Rev. 10 (9/5/2026): Keiichiro ONO and Claude (Fable 5.1) — Seventh review,
   which found two real defects in this document. **§5.3's verification was
   wrong**: a count of non-default values fails an analysis whose correct
@@ -315,12 +323,20 @@ error rather than a data error.
 ### 3.3 Connection, readiness, rendering
 
 - **Connected** — attached to a page. Choose it by scanning every context and
-  page for `window.CyWebApi`, restricted to an **allowed origin list** and
+  page for Cytoscape Web, restricted to an **allowed origin list** and
   preferring a configured host URL. When more than one candidate matches, ask
   the user to name one rather than guessing; once chosen, **pin** it.
-- **Ready** — `await window.CyWebApi.whenReady()`. Re-run it after a page
-  reload: the pinned target survives, the API object does not. A host without
-  `whenReady()` is not a supported host (§1.2).
+  - A page is Cytoscape Web if it has `window.__CYWEB_HOST__` and is not the user
+    manual (`<base>manual/`). `window.CyWebApi` does not tell the two apart.
+  - Asking means failing with `TAB_AMBIGUOUS` and the list of tabs, each with the
+    name of its current network. `cytoscape_select_tab` takes the answer.
+  - The pin is the CDP target id. When that tab is closed, or no longer shows
+    Cytoscape Web, the choice is made again by the same rule: the only tab left
+    is used without asking.
+- **Ready** — `window.CyWebApi.isReady()`, the state behind `whenReady()`, polled
+  so that a timeout and a reload in between are both survivable. Checked again
+  for every call: the pinned target survives a reload, the API object does not. A
+  host without it is not a supported host (§1.2).
 - **Rendered** — a separate contract that `cytoscape_screenshot` and any
   visual assertion must wait on: the requested network is current, loaded, laid
   out, and drawn.
@@ -328,8 +344,9 @@ error rather than a data error.
 Connect lazily on the first tool call and reconnect after a drop. **Retry
 policy differs by kind:** reads are retried automatically; a mutation whose
 outcome is unknown after a disconnect is *not* — replaying
-`create_network_from_file` produces two networks. Report the uncertainty and
-let the agent decide.
+`create_network_from_file` produces two networks. Report the uncertainty
+(`MUTATION_OUTCOME_UNKNOWN`) and let the agent decide. A call that finds the
+page still loading was not made (`NOT_READY`), so it is repeated either way.
 
 ### 3.4 Support is reported per tool, not per host
 

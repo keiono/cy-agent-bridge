@@ -137,13 +137,7 @@ describe('with two Cytoscape Web tabs', () => {
   })
 
   it('names the current network of each tab, to tell them apart', async () => {
-    // Both tabs show the same workspace, each with its own current network.
-    await callHost(first, 'network.createNetworkFromEdgeList', [
-      { ...network('In first'), addToWorkspace: true },
-    ])
-    await callHost(second, 'network.createNetworkFromEdgeList', [
-      { ...network('In second'), addToWorkspace: true },
-    ])
+    await showDifferentNetworks()
 
     const { tabs } = await server!.call('cytoscape_list_tabs')
 
@@ -193,23 +187,35 @@ describe('with two Cytoscape Web tabs', () => {
     expect(error.tabs).toHaveLength(2)
   })
 
-  /** Which tab id belongs to which page, by a network only that tab shows. */
-  async function tabIds(): Promise<Map<Page, string>> {
-    const byName = new Map([
-      ['In first', first],
-      ['In second', second],
-    ])
-    for (const [name, page] of byName) {
+  /**
+   * Both tabs show one workspace, each with a current network of its own. The
+   * host syncs the list of networks from tab to tab. Creating in the second
+   * before it has the first one's network would drop that one from the list.
+   */
+  async function showDifferentNetworks(): Promise<void> {
+    for (const [page, name] of [
+      [first, 'In first'],
+      [second, 'In second'],
+    ] as const) {
       await callHost(page, 'network.createNetworkFromEdgeList', [
         { ...network(name), addToWorkspace: true },
       ])
+      await expect.poll(() => networkNames(first)).toContain(name)
+      await expect.poll(() => networkNames(second)).toContain(name)
     }
+  }
+
+  /** Which tab id belongs to which page, by the network only that tab shows. */
+  async function tabIds(): Promise<Map<Page, string>> {
+    await showDifferentNetworks()
     const { tabs } = await server!.call('cytoscape_list_tabs')
-    return new Map(
-      tabs.map((tab: { tabId: string; currentNetwork: string }) => [
-        byName.get(tab.currentNetwork),
-        tab.tabId,
-      ]),
-    )
+    const idOf = (name: string): string =>
+      tabs.find(
+        (tab: { currentNetwork: string }) => tab.currentNetwork === name,
+      ).tabId
+    return new Map([
+      [first, idOf('In first')],
+      [second, idOf('In second')],
+    ])
   }
 })

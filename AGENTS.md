@@ -9,7 +9,7 @@ Two programs that ship together, connected only by the browser:
 | Part | Path | Build | Role |
 |---|---|---|---|
 | MF app | `src/` | Vite + Module Federation | A right-panel that renders a live log. **Pure observer** — it never calls the host API |
-| MCP server | `mcp-server/` | plain `tsc` | A stdio MCP server exposing 57 `cytoscape_*` tools, executed against `window.CyWebApi` over CDP |
+| MCP server | `mcp-server/` | plain `tsc` | A stdio MCP server exposing 59 `cytoscape_*` tools, executed against `window.CyWebApi` over CDP |
 
 ```
 Claude Code ←→ MCP (stdio) ←→ mcp-server ←→ CDP ←→ Chrome ←→ Cytoscape Web
@@ -18,7 +18,8 @@ Claude Code ←→ MCP (stdio) ←→ mcp-server ←→ CDP ←→ Chrome ←→
 
 The two never import each other. They meet at three `window` CustomEvents the
 MCP server dispatches inside `page.evaluate()` and the panel listens for:
-`claude:command`, `claude:result`, `claude:error` (plus `claude:connected`).
+`claude:command`, `claude:result`, `claude:error` (plus `claude:connected` and
+`claude:disconnected`).
 Adding a tool therefore does not require touching the panel; changing the event
 shape does. See `design/adr/0003-panel-as-pure-observer.md`.
 
@@ -39,6 +40,11 @@ hand-write the id anywhere else — `test/appConfig.test.ts` asserts they agree.
 - **Host API calls return `ApiResult<T>`, never throw.** `mcp-server/src/callApi.ts`
   normalises `{ success: false }` into a `BridgeResult` error with a code. New
   tools go through `callApi`, not their own `page.evaluate()`.
+- **A host method not named `get*`, `list*` or `export*` counts as a change** and
+  is never repeated after a lost connection (`isRead` in `callApi.ts`). If the
+  host adds a change under such a name, exclude it there.
+- **Handlers get their `Page` per call** from `mcp-server/src/connection.ts`,
+  which chooses the tab and reconnects. Do not keep one.
 - **The panel holds its log at module scope** (`src/logStore.ts` +
   `useSyncExternalStore`), so it survives unmount/remount. `getSnapshot` must
   return a cached reference or React re-renders forever.

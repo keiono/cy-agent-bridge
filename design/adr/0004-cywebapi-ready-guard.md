@@ -4,6 +4,11 @@
 
 Proposed
 
+_Amended 12/25/2026: the decision below takes the existence of
+`window.CyWebApi` for readiness. The host now assigns the object while its
+workspace is still loading, so the MCP server waits for `CyWebApi.isReady()`
+instead, before every call and with a timeout. See plan §3.3._
+
 ## Context
 
 The MCP server may attach to Chrome before the Cytoscape Web host has finished
