@@ -57,8 +57,9 @@ selection (§1.2).
 - [x] `workspaceTools.ts`: `getNetworkList` → `getNetworks`
 - [x] `visualStyleTools.ts`: `removeMapping` → `deleteMapping`
 - [x] `tableTools.ts`: `setColumnName` → `renameColumn`
-- [ ] `networkTools.ts`: read counts from where the host puts them; stop
-      shipping the whole `cyNetwork` across CDP only to discard it
+- [x] `networkTools.ts`: read counts from where the host puts them
+- [ ] `networkTools.ts`: stop shipping the whole `cyNetwork` across CDP only to
+      discard it (implemented, no test checks it)
 
 ### Contract strategy (§3.1, §3.2, §3.5)
 
@@ -84,14 +85,14 @@ selection (§1.2).
       only, and safe read calls. Nothing that creates, selects or deletes
 - [ ] Shapes that cannot be established read-only are marked *unverified*; the
       first real call reconciles and reports a contract error on mismatch
-- [ ] **Add a launch path to `server.ts`** — it only calls `connectOverCDP`
+- [x] **Add a launch path to `server.ts`** — it only calls `connectOverCDP`
       today, so nothing can start a browser. `chromium.launch()` behind a flag
       or environment variable, for automation only; attach stays the
       interactive default (ADR-0002)
-- [ ] **A CI job that builds the host**: check out `cytoscape/cytoscape-web` at
+- [x] **A CI job that builds the host**: check out `cytoscape/cytoscape-web` at
       the host pin, build it, serve it locally. Not a deployed dev URL — a red
       run must mean the bridge moved, not someone else's deploy
-- [ ] `npm run check:contract` — real calls, real assertions, under
+- [x] `npm run check:contract` — real calls, real assertions, under
       **Playwright launch mode, headless, in CI**, reusing
       `cytoscape-web/test/fixtures`
 - [ ] Scope it in stages: the tools the §1.2 rewrites touch (selection, visual

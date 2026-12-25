@@ -65,3 +65,20 @@ jobs:
           cache-dependency-path: mcp-server/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  contract:
+    name: Contract — tools against a real Cytoscape Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Builds the host at the commit in mcp-server/test/contract/host-pin.json
+    # and drives it with the Chrome that is installed on the runner.
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: mcp-server/package-lock.json
+      - run: npm ci
+        working-directory: mcp-server
+      - run: npm run check:contract

@@ -5,7 +5,11 @@
  * waits for cywebapi:ready, then exposes MCP tools that call window.CyWebApi methods.
  *
  * Usage:
- *   node dist/server.js [--cdp-url ws://localhost:9222]
+ *   node dist/server.js [--cdp-url http://localhost:9222] [--launch <host-url>]
+ *
+ * By default the server attaches to a browser that is already running.
+ * --launch is for automated tests: it first starts a headless Chrome on the
+ * --cdp-url port and opens <host-url> in it.
  *
  * See design/README.md for architecture.
  */
@@ -16,6 +20,7 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { chromium, type Page } from 'playwright'
+import { launchBrowser } from './launch.js'
 import { allToolDefs, handleTool } from './tools/index.js'
 
 // ── CDP Connection ──────────────────────────────────────────────────────────
@@ -23,6 +28,10 @@ import { allToolDefs, handleTool } from './tools/index.js'
 const CDP_URL = process.argv.includes('--cdp-url')
   ? process.argv[process.argv.indexOf('--cdp-url') + 1]
   : 'http://localhost:9222'
+
+const LAUNCH_URL = process.argv.includes('--launch')
+  ? process.argv[process.argv.indexOf('--launch') + 1]
+  : null
 
 let page: Page | null = null
 
@@ -191,6 +200,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 // ── Startup ─────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
+  if (LAUNCH_URL) await launchBrowser(LAUNCH_URL, CDP_URL)
+
   try {
     page = await connectAndWait()
     process.stderr.write(

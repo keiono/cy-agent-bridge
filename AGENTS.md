@@ -53,9 +53,17 @@ npm run typecheck                 # all three tsconfigs
 npx vitest run                    # unit tests
 npm run build                     # dist/ + dist/mf-manifest.json
 npm run build:zip                 # App Store submission archive
+npm run check:contract            # MCP tools against a real host, see below
 
 cd mcp-server && npm install && npm run build && node dist/server.js
 ```
+
+`check:contract` needs `npm install` in `mcp-server/` and an installed Chrome.
+It clones and builds `cytoscape-web` at the commit in
+`mcp-server/test/contract/host-pin.json` (the only place that commit is
+written; the build is kept in `~/.cache/cy-agent-bridge/`), serves it, and
+calls the tools through an MCP client. The server starts its own headless
+browser with `--launch <host-url>`, which exists for these tests only.
 
 Verify a change end to end by running the host (`cytoscape-web`, port 5500),
 installing this app through the printed `?installApp=` link, and calling one
