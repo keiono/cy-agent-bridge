@@ -25,7 +25,7 @@ Claude Code ←→ MCP (stdio) ←→ mcp-server ←→ CDP (WebSocket) ←→ C
 - **MF Plugin** (`src/`): A Cytoscape Web app that shows
   connection status in the right panel.
 - **MCP Server** (`mcp-server/`): A Node.js process that
-  exposes 57 tools to Claude via MCP, executing them against the browser
+  exposes 59 tools to Claude via MCP, executing them against the browser
   through CDP `page.evaluate()`.
 
 ## Quick Start
@@ -42,8 +42,12 @@ npm run dev          # → http://localhost:5500
 #### macOS / Linux (native)
 
 ```bash
-google-chrome --remote-debugging-port=9222
+google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-debug"
 ```
+
+> Since version 136, Chrome ignores the port unless `--user-data-dir` names a
+> directory other than the default one
+> ([announcement](https://developer.chrome.com/blog/remote-debugging-port)).
 
 Then open `http://localhost:5500` in the launched Chrome window.
 
@@ -108,12 +112,17 @@ node dist/server.js                                     # native Linux/macOS
 node dist/server.js --cdp-url http://172.20.112.1:9222  # WSL2
 ```
 
-You should see:
+You should see `[claude-bridge] MCP server running on stdio`. The server attaches
+to Chrome on the first tool call, so it may start before Chrome does.
 
+If Cytoscape Web is not at `http://localhost:5500`, say where it is:
+
+```bash
+node dist/server.js --host-url https://cytoscape.example.org/
 ```
-[claude-bridge] Connected to Cytoscape Web via CDP
-[claude-bridge] MCP server running on stdio
-```
+
+Only tabs on that origin are used, or on one listed in the environment variable
+`CYWEB_ALLOWED_ORIGINS` (comma-separated, default `http://localhost:5500`).
 
 ### 4. Register as an MCP server in Claude Code
 
@@ -134,6 +143,16 @@ Add to your `.claude/settings.json`:
 ```
 
 > Omit `--cdp-url` on native Linux/macOS (defaults to `http://localhost:9222`).
+
+### Tabs, reloads and lost connections
+
+- With one Cytoscape Web tab open, the tools use it. With several, they fail with
+  `TAB_AMBIGUOUS` until `cytoscape_select_tab` names one, and then keep to it.
+  Tabs on `--host-url` come before the rest.
+- After a reload, a closed tab, a Chrome restart or a dropped connection, the next
+  call finds its way back and waits until the workspace has loaded.
+- A read that was cut off is repeated. A change is not: it fails with
+  `MUTATION_OUTCOME_UNKNOWN`, because it may already have been made.
 
 ### 5. Run the app panel (optional)
 
@@ -156,10 +175,11 @@ http://localhost:5500/?installApp=http://localhost:6100/cyweb-app.json
 The browser asks for permission the first time. The panel then appears in the
 host's right panel.
 
-## Available Tools (57)
+## Available Tools (59)
 
 | Category | Count | Tools |
 |----------|-------|-------|
+| Browser tab | 2 | list_tabs, select_tab |
 | Workspace | 6 | get_workspace, get_networks, get_network_summary, get_current_network, switch_network, set_workspace_name |
 | Network | 3 | create_network_from_edges, create_network_from_cx2, delete_network |
 | Element CRUD | 7 | get_node, get_edge, create_node, create_edge, delete_nodes, delete_edges, move_edge |

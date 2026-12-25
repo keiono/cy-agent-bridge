@@ -131,14 +131,14 @@ selection (§1.2).
 
 ### Connection, readiness, rendering (§3.3)
 
-- [ ] Page selection: scan all contexts and pages, restrict to an allowed
+- [x] Page selection: scan all contexts and pages, restrict to an allowed
       origin list, prefer the configured host URL
-- [ ] More than one candidate → ask the user to choose; then **pin** it
-- [ ] Re-initialise after a page reload — the pinned target survives, the API
+- [x] More than one candidate → ask the user to choose; then **pin** it
+- [x] Re-initialise after a page reload — the pinned target survives, the API
       object does not
 - [ ] A rendering wait: network current, loaded, laid out, drawn
-- [ ] Lazy connect on first tool call; reconnect after a drop
-- [ ] **Reads retry; mutations with an unknown outcome do not**
+- [x] Lazy connect on first tool call; reconnect after a drop
+- [x] **Reads retry; mutations with an unknown outcome do not**
 
 ### Tool discovery (§3.6)
 
@@ -170,9 +170,9 @@ selection (§1.2).
 - [ ] Probe resolution: full `development` surface, a surface missing one
       method, and an API-less page
 - [ ] A withheld tool called anyway returns a contract error naming the method
-- [ ] Page selection picks Cytoscape Web out of several tabs, and asks when two
+- [x] Page selection picks Cytoscape Web out of several tabs, and asks when two
       candidates match
-- [ ] Retry policy: a read retries, a mutation does not
+- [x] Retry policy: a read retries, a mutation does not
 
 ### Verification
 
@@ -180,9 +180,9 @@ selection (§1.2).
       build and a build missing a needed method both produce a **clear, named
       refusal**
 - [ ] Continuous mapping and all three selection tools work
-- [ ] Server started **before** the browser still yields working tools
-- [ ] Reload the page mid-session; the next tool call succeeds
-- [ ] Connecting the bridge creates nothing in the user's workspace
+- [x] Server started **before** the browser still yields working tools
+- [x] Reload the page mid-session; the next tool call succeeds
+- [x] Connecting the bridge creates nothing in the user's workspace
 
 ---
 

@@ -1,13 +1,18 @@
 /**
  * Claude Bridge MCP Server — stdio transport.
  *
- * Connects to a running Chrome/Chromium instance via CDP (--remote-debugging-port=9222),
- * waits for cywebapi:ready, then exposes MCP tools that call window.CyWebApi methods.
+ * Exposes MCP tools that call window.CyWebApi methods in a Chrome started with
+ * --remote-debugging-port=9222. It attaches on the first tool call and again
+ * whenever the connection was lost (connection.ts), so Chrome may start later
+ * than this server.
  *
  * Usage:
- *   node dist/server.js [--cdp-url http://localhost:9222] [--launch <host-url>]
+ *   node dist/server.js [--cdp-url http://localhost:9222] [--host-url <url>]
+ *                       [--launch <host-url>]
  *
- * By default the server attaches to a browser that is already running.
+ * --host-url says where Cytoscape Web runs. Only tabs on that origin, or on
+ * one listed in CYWEB_ALLOWED_ORIGINS (default http://localhost:5500), are
+ * used.
  * --launch is for automated tests: it first starts a headless Chrome on the
  * --cdp-url port and opens <host-url> in it.
  *
@@ -19,98 +24,30 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { chromium, type Page } from 'playwright'
+import type { Page } from 'playwright'
+import { Connection, ConnectionError } from './connection.js'
 import { launchBrowser } from './launch.js'
 import { allToolDefs, handleTool } from './tools/index.js'
+import { handleTabTool, tabToolDefs } from './tools/tabTools.js'
+import type { BridgeError, BridgeResult } from './types.js'
 
-// ── CDP Connection ──────────────────────────────────────────────────────────
+// ── Options ─────────────────────────────────────────────────────────────────
 
-const CDP_URL = process.argv.includes('--cdp-url')
-  ? process.argv[process.argv.indexOf('--cdp-url') + 1]
-  : 'http://localhost:9222'
+const option = (name: string): string | null =>
+  process.argv.includes(name)
+    ? process.argv[process.argv.indexOf(name) + 1]
+    : null
 
-const LAUNCH_URL = process.argv.includes('--launch')
-  ? process.argv[process.argv.indexOf('--launch') + 1]
-  : null
+const CDP_URL = option('--cdp-url') ?? 'http://localhost:9222'
+const LAUNCH_URL = option('--launch')
 
-let page: Page | null = null
-
-/**
- * Resolve the WebSocket debugger URL from the CDP HTTP endpoint.
- * When connecting from WSL2 to Windows Chrome, the /json/version endpoint
- * returns ws://localhost:... but we need ws://<windows-ip>:...
- * This function fetches the WS URL and replaces the host if needed.
- */
-async function resolveWsUrl(cdpUrl: string): Promise<string> {
-  const url = new URL(cdpUrl)
-  const res = await fetch(`${cdpUrl}/json/version`)
-  const json = (await res.json()) as { webSocketDebuggerUrl?: string }
-  const wsUrl = json.webSocketDebuggerUrl
-  if (!wsUrl)
-    throw new Error('No webSocketDebuggerUrl in /json/version response')
-  // Replace host in WS URL with the host from the user-provided CDP URL
-  // This handles the WSL2 case where Chrome reports ws://localhost but we
-  // need ws://172.x.x.x
-  const wsUrlObj = new URL(wsUrl)
-  wsUrlObj.hostname = url.hostname
-  wsUrlObj.port = url.port
-  return wsUrlObj.toString()
-}
-
-async function connectAndWait(): Promise<Page> {
-  let wsEndpoint: string | undefined
-  try {
-    wsEndpoint = await resolveWsUrl(CDP_URL)
-    process.stderr.write(`[claude-bridge] WebSocket URL: ${wsEndpoint}\n`)
-  } catch {
-    // Fall back to letting Playwright resolve it
-  }
-  const browser = await chromium.connectOverCDP(wsEndpoint ?? CDP_URL)
-  const contexts = browser.contexts()
-  if (contexts.length === 0) {
-    throw new Error('No browser contexts found. Is Cytoscape Web open?')
-  }
-  // Find the first page that has CyWebApi or is loading Cytoscape Web
-  const pages = contexts[0].pages()
-  const targetPage = pages[0]
-  if (!targetPage) {
-    throw new Error('No pages found in browser context.')
-  }
-
-  // Wait for cywebapi:ready (with timeout)
-  await targetPage.evaluate(() => {
-    return new Promise<void>((resolve) => {
-      if ((window as any).CyWebApi) {
-        resolve()
-        return
-      }
-      const timeout = setTimeout(() => resolve(), 30_000)
-      window.addEventListener(
-        'cywebapi:ready',
-        () => {
-          clearTimeout(timeout)
-          resolve()
-        },
-        { once: true },
-      )
-    })
-  })
-
-  // Verify CyWebApi is available
-  const hasApi = await targetPage.evaluate(() => !!(window as any).CyWebApi)
-  if (!hasApi) {
-    throw new Error(
-      'CyWebApi not found after 30s. Is Cytoscape Web fully loaded?',
-    )
-  }
-
-  // Notify panel that bridge is connected
-  await targetPage.evaluate(() => {
-    window.dispatchEvent(new CustomEvent('claude:connected'))
-  })
-
-  return targetPage
-}
+const connection = new Connection({
+  cdpUrl: CDP_URL,
+  hostUrl: LAUNCH_URL ?? option('--host-url'),
+  allowedOrigins: (process.env.CYWEB_ALLOWED_ORIGINS ?? 'http://localhost:5500')
+    .split(',')
+    .filter((origin) => origin.trim()),
+})
 
 // ── MCP Server ──────────────────────────────────────────────────────────────
 
@@ -131,59 +68,73 @@ const server = new Server(
 const pingTool = {
   name: 'cytoscape_ping',
   description:
-    'Verify the bridge connection. Returns { connected, apiDomains }.',
+    'Verify the bridge connection. Returns { connected, apiDomains }, or ' +
+    '{ connected: false, error } with what to do about it.',
   inputSchema: { type: 'object' as const, properties: {} },
 }
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [pingTool, ...allToolDefs],
+  tools: [pingTool, ...tabToolDefs, ...allToolDefs],
 }))
+
+// ── Tool calls ──────────────────────────────────────────────────────────────
+
+/** How long to go on with a page that keeps reloading. */
+const RETRY_MS = 15_000
+/**
+ * How often to send a read in that time. Each reload cuts it off once at most.
+ * One that is always cut off is itself the cause.
+ */
+const MAX_READS = 10
+
+async function callTool(
+  toolName: string,
+  params: Record<string, unknown>,
+): Promise<BridgeResult<unknown>> {
+  if (tabToolDefs.some(({ name }) => name === toolName)) {
+    const data = await handleTabTool(connection, toolName, params)
+    return { success: true, data }
+  }
+  const deadline = Date.now() + RETRY_MS
+  for (let sent = 1; ;) {
+    const page = await connection.page()
+    const result =
+      toolName === 'cytoscape_ping'
+        ? await ping(page)
+        : await handleTool(page, toolName, params)
+    if (result.success) return result
+    // Repeat only what changed nothing. See callApi for who reports what.
+    const { code } = result.error
+    if (Date.now() > deadline) return result
+    if (code === 'NOT_READY') continue
+    if (code === 'TRANSPORT_ERROR' && sent++ < MAX_READS) continue
+    return result
+  }
+}
+
+async function ping(page: Page): Promise<BridgeResult<unknown>> {
+  try {
+    const apiDomains = await page.evaluate(() =>
+      Object.keys((window as any).CyWebApi),
+    )
+    return { success: true, data: { connected: true, apiDomains } }
+  } catch (e) {
+    return {
+      success: false,
+      error: { code: 'TRANSPORT_ERROR', message: String(e) },
+    }
+  }
+}
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name: toolName } = request.params
   const params = (request.params.arguments ?? {}) as Record<string, unknown>
 
-  // Connection guard
-  if (!page) {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            success: false,
-            error: {
-              code: 'TRANSPORT_ERROR',
-              message: 'Not connected to browser',
-            },
-          }),
-        },
-      ],
-    }
-  }
-
-  // Built-in ping tool
-  if (toolName === 'cytoscape_ping') {
-    try {
-      const result = await page.evaluate(() => {
-        const api = (window as any).CyWebApi
-        if (!api) return { connected: false, apiDomains: [] }
-        return { connected: true, apiDomains: Object.keys(api) }
-      })
-      return { content: [{ type: 'text', text: JSON.stringify(result) }] }
-    } catch (e) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ connected: false, error: String(e) }),
-          },
-        ],
-      }
-    }
-  }
-
-  // Route to domain handlers
-  const result = await handleTool(page, toolName, params)
+  const result = await callTool(toolName, params).catch((e: unknown) => {
+    if (!(e instanceof ConnectionError)) throw e
+    const { code, message, tabs } = e
+    return { success: false as const, error: { code, message, tabs } }
+  })
 
   // Convert BridgeResult to MCP text content
   if (result.success) {
@@ -191,8 +142,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       content: [{ type: 'text', text: JSON.stringify(result.data ?? {}) }],
     }
   }
+  const error: BridgeError = result.error
+  // Being unable to connect is an answer to a ping, not a failure of it.
+  if (toolName === 'cytoscape_ping') {
+    const text = JSON.stringify({ connected: false, error })
+    return { content: [{ type: 'text', text }] }
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify({ error: result.error }) }],
+    content: [{ type: 'text', text: JSON.stringify({ error }) }],
     isError: true,
   }
 })
@@ -201,19 +158,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
 async function main(): Promise<void> {
   if (LAUNCH_URL) await launchBrowser(LAUNCH_URL, CDP_URL)
-
-  try {
-    page = await connectAndWait()
-    process.stderr.write(
-      `[claude-bridge] Connected to Cytoscape Web via CDP (${CDP_URL})\n`,
-    )
-  } catch (e) {
-    process.stderr.write(
-      `[claude-bridge] Warning: Could not connect to browser: ${e}\n` +
-        `[claude-bridge] Server will start but tools will return TRANSPORT_ERROR.\n` +
-        `[claude-bridge] Start Chrome with --remote-debugging-port=9222 and reload.\n`,
-    )
-  }
+  // The client closes stdin when it is done. The connection to Chrome would
+  // keep this process alive. In launch mode the browser has to end first.
+  else process.stdin.once('end', () => process.exit(0))
 
   const transport = new StdioServerTransport()
   await server.connect(transport)

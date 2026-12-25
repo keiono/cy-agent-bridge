@@ -482,6 +482,19 @@ a phase:
   option and ignores one that is passed, so the `name` argument of
   `cytoscape_create_network_from_cx2` does nothing. *Workaround, not in use:*
   set `name` in the document's `networkAttributes` before sending it.
+- **Tell the application's tab from its user manual's.** Both have
+  `window.CyWebApi` and the same `window.__CYWEB_HOST__`. In the manual the API
+  works on another database and `whenReady()` never resolves, and nothing on the
+  page says so. *Workaround, in use:* take the base path from
+  `__CYWEB_HOST__.remoteEntry` and check whether the page's path continues with
+  `manual`, as the host's own `resolveDbScope` does.
+- **Create networks from two tabs at nearly the same time.** Each tab saves the
+  whole list of networks, so within about 200 ms of each other the later save
+  drops the earlier network from the workspace in every tab, although both calls
+  returned success. Once, on a busy machine, the second tab's network was still
+  missing in the first after 10 s, although both had listed the first one's
+  before. *Workaround, in use:* the bridge works in one tab. It cannot see what
+  the user does in another.
 
 **Deliberately not in the roadmap.** A service that runs arbitrary local
 Python from the browser; a general-purpose browser extension; a Streamable

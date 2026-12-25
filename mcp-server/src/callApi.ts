@@ -5,9 +5,12 @@
  * See design/README.md § Dispatcher Pattern.
  */
 import type { Page } from 'playwright'
-import type { BridgeResult } from './types.js'
+import type { BridgeError, BridgeResult } from './types.js'
 
 let callCounter = 0
+
+/** Host methods that change nothing. Any other name counts as a change. */
+const isRead = (method: string): boolean => /\.(get|list|export)/.test(method)
 
 /**
  * Execute a CyWebApi method via CDP page.evaluate() and dispatch
@@ -18,7 +21,10 @@ let callCounter = 0
  * @param args - Positional arguments to spread into the API call
  * @param pick - Result fields to return, as output name → dotted path into
  *   the host's data. Applied in the page, so the rest never crosses CDP.
- * @returns BridgeResult with unwrapped host data on success
+ * @returns BridgeResult with unwrapped host data on success. After
+ *   `NOT_READY` nothing has been called. `TRANSPORT_ERROR` is only for reads:
+ *   a change that was cut off is `MUTATION_OUTCOME_UNKNOWN`. So a caller may
+ *   repeat a call after the first two, and must not after the third.
  */
 export async function callApi(
   page: Page,
@@ -44,6 +50,19 @@ export async function callApi(
         const [domain, fn] = method.split('.')
         const api = (window as any).CyWebApi
 
+        // Guard: a reload may have begun since the caller checked. Before the
+        // workspace has loaded, the host answers as if it were empty.
+        if (!api?.isReady()) {
+          return {
+            success: false as const,
+            error: {
+              code: 'NOT_READY' as const,
+              message:
+                'Cytoscape Web is loading. Nothing was done; call again.',
+            },
+          }
+        }
+
         // Guard: method must exist
         if (!api?.[domain]?.[fn]) {
           const error = {
@@ -64,7 +83,13 @@ export async function callApi(
         )
 
         // 2. Execute the API call (spread positional args; await for async APIs)
-        const result = await Promise.resolve(api[domain][fn](...args))
+        // An exception is the host's failure, not the connection's.
+        let result
+        try {
+          result = await api[domain][fn](...args)
+        } catch (e) {
+          result = { success: false, error: { message: String(e) } }
+        }
 
         // 3. Check host result and normalise to BridgeResult
         if (result?.success === false) {
@@ -102,22 +127,27 @@ export async function callApi(
       { id, method, args, pick },
     )
   } catch (e) {
-    // CDP / transport failure — page.evaluate() itself rejected
-    const error = {
-      code: 'TRANSPORT_ERROR' as const,
-      message: String(e),
-    }
-    try {
-      await page.evaluate(
+    // CDP / transport failure — page.evaluate() itself rejected. The call may
+    // have reached the page before that.
+    const error: BridgeError = isRead(method)
+      ? { code: 'TRANSPORT_ERROR', message: String(e) }
+      : {
+          code: 'MUTATION_OUTCOME_UNKNOWN',
+          message:
+            `The connection to the tab broke during ${method}. The change may ` +
+            'or may not have been made, and was not repeated. Read the ' +
+            `current state before trying again. (${e})`,
+        }
+    // Best-effort, and not awaited: the page may be gone.
+    void page
+      .evaluate(
         ({ id, method, error }) =>
           window.dispatchEvent(
             new CustomEvent('claude:error', { detail: { id, method, error } }),
           ),
         { id, method, error },
       )
-    } catch {
-      // Page already gone — panel notification is best-effort
-    }
+      .catch(() => {})
     return { success: false, error }
   }
 }

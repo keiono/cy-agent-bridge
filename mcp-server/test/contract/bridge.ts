@@ -11,11 +11,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { chromium, type Page } from 'playwright'
+import { chromium, type BrowserContext, type Page } from 'playwright'
 import { inject } from 'vitest'
 import { freePort } from './host.js'
 
-const SERVER = fileURLToPath(new URL('../../dist/server.js', import.meta.url))
+/** The built MCP server. */
+export const SERVER = fileURLToPath(
+  new URL('../../dist/server.js', import.meta.url),
+)
 
 // Results are JSON whose shape is what these tests check.
 type Json = any
@@ -23,14 +26,20 @@ type Json = any
 export interface Server {
   /** Call a tool that must succeed; returns its parsed result. */
   call: (tool: string, args?: Record<string, unknown>) => Promise<Json>
+  /** Call a tool that must fail; returns the error it reports. */
+  callError: (tool: string, args?: Record<string, unknown>) => Promise<Json>
   close: () => Promise<void>
 }
 
 /** Start the built MCP server and connect a client to it. */
-export async function startServer(args: string[]): Promise<Server> {
+export async function startServer(
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<Server> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [SERVER, ...args],
+    env,
     stderr: 'pipe',
   })
   let log = ''
@@ -41,20 +50,85 @@ export async function startServer(args: string[]): Promise<Server> {
   } catch (e) {
     throw new Error(`MCP server did not start:\n${log}`, { cause: e })
   }
+  const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+    const reply = await client.callTool({ name, arguments: args })
+    const [{ text }] = reply.content as Array<{ text: string }>
+    return { failed: reply.isError === true, text }
+  }
   return {
-    call: async (name, args = {}) => {
-      const reply = await client.callTool({ name, arguments: args })
-      const [{ text }] = reply.content as Array<{ text: string }>
-      const body = JSON.parse(text)
-      // The "not connected" reply carries no isError flag.
-      if (reply.isError || body?.success === false) {
-        throw new Error(`${name} failed: ${text}\n${log}`)
-      }
-      return body
+    call: async (name, args) => {
+      const { failed, text } = await callTool(name, args)
+      if (failed) throw new Error(`${name} failed: ${text}\n${log}`)
+      return JSON.parse(text)
+    },
+    callError: async (name, args) => {
+      const { failed, text } = await callTool(name, args)
+      if (!failed) throw new Error(`${name} did not fail: ${text}\n${log}`)
+      return JSON.parse(text).error
     },
     close: () => client.close(),
   }
 }
+
+/** Start the installed Chrome the way a user does, for a server to attach to. */
+export function startChrome(port: number): Promise<BrowserContext> {
+  return chromium.launchPersistentContext('', {
+    channel: 'chrome',
+    headless: true,
+    args: [`--remote-debugging-port=${port}`],
+  })
+}
+
+/** Open Cytoscape Web in a new tab and wait until its workspace has loaded. */
+export async function openHost(
+  chrome: BrowserContext,
+  url = inject('hostUrl'),
+): Promise<Page> {
+  const page = await chrome.newPage()
+  await page.goto(url)
+  await page.waitForFunction(() => (window as any).CyWebApi?.isReady())
+  return page
+}
+
+/** Chrome's id for the tab, which is what the tools call its tabId. */
+export async function idOf(page: Page): Promise<string> {
+  const session = await page.context().newCDPSession(page)
+  const { targetInfo } = await session.send('Target.getTargetInfo')
+  return targetInfo.targetId
+}
+
+/** Arguments for creating a small network. */
+export const network = (name: string) => ({ name, edgeList: [['A', 'B']] })
+
+/** Names of the networks in the workspace, as the host lists them. */
+export async function networkNames(page: Page): Promise<string[]> {
+  const { networks } = await callHost(page, 'workspace.getNetworks', [])
+  return networks.map(({ name }: { name: string }) => name)
+}
+
+const PANEL_EVENTS = [
+  'claude:connected',
+  'claude:disconnected',
+  'claude:command',
+  'claude:result',
+  'claude:error',
+]
+
+/** Record what the bridge tells the panel in this tab, across reloads too. */
+export async function recordEvents(page: Page): Promise<void> {
+  const record = (types: string[]): void => {
+    const seen: string[] = ((window as any).panelEvents = [])
+    for (const type of types) {
+      window.addEventListener(type, () => seen.push(type))
+    }
+  }
+  await page.addInitScript(record, PANEL_EVENTS)
+  await page.evaluate(record, PANEL_EVENTS)
+}
+
+/** Types of the panel events since the document loaded, in order. */
+export const eventsIn = (page: Page): Promise<string[]> =>
+  page.evaluate(() => (window as any).panelEvents)
 
 export interface Bridge {
   call: Server['call']
@@ -89,7 +163,7 @@ export async function startBridge(): Promise<Bridge> {
   }
 }
 
-async function callHost(
+export async function callHost(
   page: Page,
   method: string,
   args: unknown[],
