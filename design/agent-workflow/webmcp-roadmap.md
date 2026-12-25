@@ -470,6 +470,19 @@ admitted in `ValueType` or the boundary declared nullable with round-trip
 tests. P3: contract types and the operations layer in `src/app-api/`, a
 registration owner, and the Tier B write contract (§4.4).
 
+Found by the contract tests, checked at `cytoscape-web@df1e0602`; none blocks
+a phase:
+
+- **Know the size of a network just created.** `createNetworkFromEdgeList` and
+  `createNetworkFromCx2` return `{ networkId, cyNetwork }`: the whole network
+  and no counts. *Workaround, in use:* read the lengths of
+  `cyNetwork.network.nodes` and `.edges` in the page, so that only the id and
+  the two counts cross CDP.
+- **Name a network while importing CX2.** `createNetworkFromCx2` has no `name`
+  option and ignores one that is passed, so the `name` argument of
+  `cytoscape_create_network_from_cx2` does nothing. *Workaround, not in use:*
+  set `name` in the document's `networkAttributes` before sending it.
+
 **Deliberately not in the roadmap.** A service that runs arbitrary local
 Python from the browser; a general-purpose browser extension; a Streamable
 HTTP server; a host-native local connector for non-Chromium browsers. Each is

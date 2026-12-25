@@ -16,12 +16,15 @@ let callCounter = 0
  * @param page - Playwright Page connected via CDP
  * @param method - Dot-notated method name, e.g. 'workspace.getCurrentNetworkId'
  * @param args - Positional arguments to spread into the API call
+ * @param pick - Result fields to return, as output name → dotted path into
+ *   the host's data. Applied in the page, so the rest never crosses CDP.
  * @returns BridgeResult with unwrapped host data on success
  */
 export async function callApi(
   page: Page,
   method: string,
   args: unknown[] = [],
+  pick?: Record<string, string>,
 ): Promise<BridgeResult<unknown>> {
   const id = ++callCounter
 
@@ -31,10 +34,12 @@ export async function callApi(
         id,
         method,
         args,
+        pick,
       }: {
         id: number
         method: string
         args: unknown[]
+        pick?: Record<string, string>
       }) => {
         const [domain, fn] = method.split('.')
         const api = (window as any).CyWebApi
@@ -77,7 +82,15 @@ export async function callApi(
         }
 
         // 4. Notify panel: success (unwrap host ApiSuccess envelope)
-        const payload = result?.success === true ? result.data : result
+        const data = result?.success === true ? result.data : result
+        const payload = pick
+          ? Object.fromEntries(
+              Object.entries(pick).map(([name, path]) => [
+                name,
+                path.split('.').reduce((value, key) => value?.[key], data),
+              ]),
+            )
+          : data
         window.dispatchEvent(
           new CustomEvent('claude:result', {
             detail: { id, method, result: payload },
@@ -86,7 +99,7 @@ export async function callApi(
 
         return { success: true as const, data: payload }
       },
-      { id, method, args },
+      { id, method, args, pick },
     )
   } catch (e) {
     // CDP / transport failure — page.evaluate() itself rejected

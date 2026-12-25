@@ -72,6 +72,16 @@ export const networkToolDefs: Tool[] = [
   },
 ]
 
+/**
+ * The host answers a creation with `{ networkId, cyNetwork }`: the whole
+ * network and no counts. Read the counts in the page and leave the rest there.
+ */
+const CREATED_NETWORK = {
+  networkId: 'networkId',
+  nodeCount: 'cyNetwork.network.nodes.length',
+  edgeCount: 'cyNetwork.network.edges.length',
+}
+
 // ── Tool handlers ───────────────────────────────────────────────────────────
 
 export async function handleNetworkTool(
@@ -80,49 +90,35 @@ export async function handleNetworkTool(
   params: Record<string, unknown>,
 ): Promise<BridgeResult<unknown>> {
   switch (toolName) {
-    case 'cytoscape_create_network_from_edges': {
-      // ADR-0006: pin addToWorkspace: true
-      const result = await callApi(page, 'network.createNetworkFromEdgeList', [
-        {
-          name: params.name,
-          description: params.description,
-          edgeList: params.edgeList,
-          addToWorkspace: true,
-        },
-      ])
-      if (!result.success) return result
-      // Summary shaping: extract key fields
-      const d = result.data as Record<string, unknown>
-      return {
-        success: true,
-        data: {
-          networkId: d.networkId,
-          nodeCount: d.nodeCount,
-          edgeCount: d.edgeCount,
-        },
-      }
-    }
+    // ADR-0006: both creation tools pin addToWorkspace: true
+    case 'cytoscape_create_network_from_edges':
+      return callApi(
+        page,
+        'network.createNetworkFromEdgeList',
+        [
+          {
+            name: params.name,
+            description: params.description,
+            edgeList: params.edgeList,
+            addToWorkspace: true,
+          },
+        ],
+        CREATED_NETWORK,
+      )
 
-    case 'cytoscape_create_network_from_cx2': {
-      // ADR-0006: pin addToWorkspace: true
-      const result = await callApi(page, 'network.createNetworkFromCx2', [
-        {
-          cxData: params.cxData,
-          name: params.name,
-          addToWorkspace: true,
-        },
-      ])
-      if (!result.success) return result
-      const d = result.data as Record<string, unknown>
-      return {
-        success: true,
-        data: {
-          networkId: d.networkId,
-          nodeCount: d.nodeCount,
-          edgeCount: d.edgeCount,
-        },
-      }
-    }
+    case 'cytoscape_create_network_from_cx2':
+      return callApi(
+        page,
+        'network.createNetworkFromCx2',
+        [
+          {
+            cxData: params.cxData,
+            name: params.name,
+            addToWorkspace: true,
+          },
+        ],
+        CREATED_NETWORK,
+      )
 
     case 'cytoscape_delete_network':
       return callApi(page, 'network.deleteNetwork', [
