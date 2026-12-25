@@ -1,0 +1,15 @@
+{
+  "//": [
+    "Contract tests. Separate from the build because they are not shipped and",
+    "need DOM types for the callbacks that run in the page."
+  ],
+  "extends": "./tsconfig.json",
+  "include": ["test/**/*"],
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022", "DOM"],
+    "rootDir": ".",
+    "noEmit": true
+  }
+}
